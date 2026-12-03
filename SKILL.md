@@ -1,6 +1,6 @@
 ---
 name: wp-theme
-description: Creates a WordPress theme based on Underscores (_s) with Vite + Tailwind CSS v4 + Alpine.js + Swiper + AOS, using a source folder as design reference. Use when building a new WP theme from a static HTML/Vite project.
+description: Creates a WordPress theme based on Underscores (_s) with Vite + Tailwind CSS v4 (+ Alpine.js, Swiper and whatever else the source uses), using a static HTML/Vite project as design reference. Detects the source layout (src/ or resources/), the package manager and every HTML page. Use when building a new WP theme from a static HTML/Vite project.
 argument-hint: [source-folder-path]
 disable-model-invocation: true
 allowed-tools: Bash Read Write Edit Glob Grep Agent AskUserQuestion
@@ -12,14 +12,25 @@ You are creating a WordPress theme based on the Underscores (_s) starter theme, 
 
 ## Input
 
-The user provides a **source folder path** as `$ARGUMENTS`. This folder contains:
-- `src/index.html` — Static HTML template for the home page
-- `src/js/app.js` — Main JS entry point (Alpine.js, Swiper, AOS)
-- `src/css/app.css` — Main CSS with Tailwind v4 config, theme tokens, custom utilities
-- `src/css/*.css` — Additional CSS modules
-- `public/img/` — Static images
-- `vite.config.js` — Vite configuration
-- `package.json` — Dependencies
+The user provides a **source folder path** as `$ARGUMENTS`. If the source folder contains a handoff document (for example `docs/HANDOFF-*.md`), read it first: it records decisions and pending items that override the defaults below.
+
+### Detect the source layout
+
+Do not assume a fixed structure. Detect it and record these variables, then use them in every later step:
+
+| Variable | How to detect | Common values |
+|---|---|---|
+| `{html-pages}` | Every `*.html` listed in `vite.config.js` `rollupOptions.input`; otherwise `src/*.html` or `*.html` in the root | `src/index.html` · `index.html`, `community.html` |
+| `{js-dir}` | Folder of the JS entry referenced by the main HTML (`<script type="module" src="...">`) | `src/js` · `resources/js` |
+| `{entry-js}` | That entry file | `src/js/app.js` · `resources/js/app.js` |
+| `{css-dir}` | Folder of the main CSS (linked in HTML or imported from `{entry-js}`) | `src/css` · `resources/css` |
+| `{data-dir}` | Optional folder of JSON/data files imported by the JS | `resources/data` |
+| `{public-dir}` | `publicDir` in `vite.config.js`, default `public` | `public` |
+| `{img-root}` | Where images live inside `{public-dir}`, keeping any subfolder | `public/img` · `public/img/hcr` |
+| `{pm}` | Lockfile: `pnpm-lock.yaml` → pnpm, `package-lock.json` → npm, `yarn.lock` → yarn | npm |
+| `{fonts}` | The Google Fonts `<link>` in the main HTML `<head>` | Cormorant Garamond + Inter |
+
+Say the detected values back to the user in one short table before Step 2.
 
 ## Step 0: Gather Information
 
@@ -38,24 +49,31 @@ Ask: "What are the theme details?"
 ### Question 3: WooCommerce Support
 Ask: "Do you want to include WooCommerce support from Underscores?"
 - Options: "Yes — Include WooCommerce integration (inc/woocommerce.php, WooCommerce CSS)" or "No — Skip WooCommerce support"
-- If YES: Keep `inc/woocommerce.php`, copy WooCommerce CSS files from source (`woocommerce.css`, `custom-woocommerce.css`, `custom-booking.css`), uncomment WooCommerce imports in `app.css`, and keep the conditional require in `functions.php`
+- If YES: Keep `inc/woocommerce.php`, copy WooCommerce CSS files from source (`woocommerce.css`, `custom-woocommerce.css`, `custom-booking.css`) when they exist, uncomment WooCommerce imports in `app.css`, and keep the conditional require in `functions.php`
 - If NO: Delete `inc/woocommerce.php`, `woocommerce.css` from theme root, and remove the WooCommerce conditional require from `functions.php`
 
 ### Question 4: Contact Form 7 Support
 Ask: "Do you want to include Contact Form 7 CSS support?"
-- If YES: Copy `contactForm7.css` and uncomment its import in `app.css`
-- If NO: Skip copying `contactForm7.css`
+- If YES: Copy `contactForm7.css` when it exists in `{css-dir}` (create a minimal one otherwise) and import it in `app.css`
+- If NO: Skip it
+
+### Question 5: Extra pages (only if `{html-pages}` has more than one page)
+Ask which of the extra pages should become what:
+- "Page template" → `page-templates/template-{name}.php` with the static markup
+- "Custom post type single" → note it for the dynamic phase (do not build the CPT now)
+- "Skip for now"
 
 ## Step 1: Read the Source
 
-Read and analyze the source folder provided:
-1. Read `src/index.html` — Identify all sections (header, banner, content sections, footer)
-2. Read `src/js/app.js` — Understand JS initialization (Alpine, Swiper instances, AOS, scroll handlers)
-3. Read `src/css/app.css` — Get theme tokens, custom utilities, imports
-4. Read `src/css/*.css` — All additional CSS modules
-5. Read `vite.config.js` — Build configuration
-6. Read `package.json` — Dependencies
-7. List `public/img/` — Available images
+Read and analyze the source folder:
+1. Every file in `{html-pages}` — identify the shared parts (header, footer, contact blocks) and each page's own sections
+2. `{entry-js}` and every module it imports in `{js-dir}` — Alpine data/stores, Swiper instances, maps, scroll handlers, animations
+3. Every CSS file in `{css-dir}` — theme tokens, custom utilities, components, imports
+4. Files in `{data-dir}` — what the JS renders from data (these are candidates for CPTs/fields later)
+5. `vite.config.js` and `package.json`
+6. List `{img-root}` — available images
+
+Note anything **rendered by JavaScript from data** (cards built from a JS array, pages built from JSON). Port the JS as-is so the theme keeps working, and list these parts in the final report as candidates for WordPress data (CPT, custom fields, WP_Query).
 
 ## Step 2: Clone Underscores
 
@@ -110,23 +128,28 @@ rm -f inc/woocommerce.php woocommerce.css
 
 ## Step 5: Copy Source Files
 
+The theme always uses `src/js`, `src/css`, `src/data` and `public/img`, whatever the source layout was:
+
 ```bash
-mkdir -p src/js src/css public/img
-cp {source}/src/js/app.js src/js/app.js
-cp {source}/src/css/*.css src/css/
-cp {source}/public/img/* public/img/
-cp {source}/pnpm-lock.yaml ./
+mkdir -p src/js src/css public
+cp -r {js-dir}/. src/js/
+cp -r {css-dir}/. src/css/
+[ -d "{data-dir}" ] && mkdir -p src/data && cp -r {data-dir}/. src/data/
+cp -r {public-dir}/. public/
+cp {source}/<lockfile of {pm}> ./
 ```
+
+Then fix the relative imports that changed with the move (for example `import data from '../data/x.json'` still works if `{data-dir}` was next to `{js-dir}`; `import '../css/app.css'` still works if CSS was next to JS). Grep the copied JS for `from '` and `import '` and check every relative path resolves.
 
 ## Step 6: Create Build System Files
 
 ### `package.json`
-Write the same package.json as the source with only `dev` and `build` scripts.
+Write the same `package.json` as the source (same dependencies) with only `dev` and `build` scripts (`vite` and `vite build`). Keep `"type": "module"` if the source has it.
 
 ### `vite.config.js`
-Write the Vite config adapted for WordPress (no index.html):
+Write the Vite config adapted for WordPress (no HTML input):
 
-**CRITICAL**: Use `rollupOptions.input` as an OBJECT `{ app: 'js/app.js' }`, NOT a string. A string causes the dev server to fail with "failed to resolve rollupOptions.input".
+**CRITICAL**: Use `rollupOptions.input` as an OBJECT `{ app: 'js/app.js' }`, NOT a string. A string causes the dev server to fail with "failed to resolve rollupOptions.input". If `{entry-js}` had another file name, use it here (`js/<name>.js`).
 
 ```js
 import { defineConfig } from 'vite';
@@ -164,6 +187,8 @@ export default defineConfig({
 });
 ```
 
+If the CSS is imported from the JS entry (`import '../css/app.css'`), keep that: the manifest entry `js/app.js` will then list the CSS in its `css` array. If the source linked the CSS from HTML instead, add `import '../css/app.css';` at the top of `src/js/app.js`.
+
 ### `.gitignore`
 ```
 /node_modules
@@ -181,7 +206,7 @@ In `src/css/app.css`, modify the Tailwind import to include the theme folder:
 @import "tailwindcss" source("../../../{theme-name}");
 ```
 
-The `source()` path is relative to the CSS file and must point to the theme's root directory so Tailwind scans all PHP files.
+The `source()` path is relative to the CSS file and must point to the theme's root directory so Tailwind scans all PHP files. Keep every other line of the source `app.css` (`@theme` tokens, `@plugin`, `@utility`, components) unchanged.
 
 ## Step 8: Rewrite `style.css`
 
@@ -212,69 +237,92 @@ Replace the `{theme-name}_scripts()` function with a Vite asset loader:
 2. **Keep**: `{theme-name}_setup()`, `register_nav_menus`, theme supports, widget registration, all `require` statements for `inc/` files
 3. **Remove**: The old `wp_enqueue_style` for `style.css`, `wp_style_add_data` for RTL, `wp_enqueue_script` for `navigation.js`
 4. **Add `{theme-name}_vite_assets()`**:
-   - If `VITE_DEV` constant is true: enqueue scripts from `http://localhost:3000/`
-   - Else: read `dist/.vite/manifest.json`, enqueue hashed CSS/JS from manifest entry `js/app.js`
+   - If `VITE_DEV` constant is true: enqueue `@vite/client` and the entry from `http://localhost:3000/`
+   - Else: read `dist/.vite/manifest.json`, enqueue hashed CSS/JS from the manifest entry for the JS entry (`js/app.js`)
 5. **Add `script_loader_tag` filter**: Add `type="module"` to Vite script tags
-6. **Add Google Fonts enqueue**: Raleway (or whatever font the source uses)
-7. **If NO WooCommerce**: Remove the `if (class_exists('WooCommerce'))` require block
+6. **Add Google Fonts enqueue**: exactly `{fonts}` from the source `<head>` (same families and weights), with the preconnect links in `header.php`
+7. **Expose the asset base URL to JS** (see Step 13): `wp_add_inline_script` (before the app script) with `window.THEME = { assets: '<?php echo esc_url( get_theme_file_uri( 'dist/' ) ); ?>' };`
+8. **If NO WooCommerce**: Remove the `if (class_exists('WooCommerce'))` require block
 
 ## Step 10: Rewrite `header.php`
 
-Convert the `<header>` section from `src/index.html` to WordPress PHP:
+Convert the `<header>` section of the main HTML page to WordPress PHP:
 
 - `<!doctype html><html <?php language_attributes(); ?>>`
 - `<head>` with `wp_head()`, Google Fonts preconnect links
-- `<body <?php body_class('font-sans antialiased leading-loose'); ?> x-data="{ showMenu: false }">`
+- `<body <?php body_class('...'); ?>>` keeping the **source** `<body>` classes and Alpine attributes (do not invent new ones)
 - `<?php wp_body_open(); ?>`
-- Logo: `<img src="<?php echo esc_url(get_theme_file_uri('dist/img/{logo}')); ?>">`
-- Desktop nav: `wp_nav_menu(['theme_location' => 'menu-1', 'container' => false, 'menu_class' => '{desktop-menu-classes}'])`
-- Mobile hamburger button with Alpine.js `@click`
-- Mobile nav: second `wp_nav_menu()` inside Alpine container
+- Logo: `<img src="<?php echo esc_url(get_theme_file_uri('dist/img/{logo-path}')); ?>">` (keep subfolders, e.g. `dist/img/hcr/logo.png`)
+- Navigation:
+  - **Simple menu** (plain list of links, optionally one dropdown level): `wp_nav_menu(['theme_location' => 'menu-1', 'container' => false, 'menu_class' => '{desktop-menu-classes}'])` for desktop and a second one for mobile.
+  - **Mega menus, menus with images, columns or Alpine state** (`x-data`, `@mouseenter`, panels with several lists): do **not** flatten them into `wp_nav_menu()`. Move the source markup into `template-parts/header/mega-menu.php` as static PHP (links with `esc_url`), keep the Alpine attributes, and add a `// TODO: dynamic menu (walker or fields)` comment. Report it as a dynamic-phase item.
+- Keep every Alpine/JS hook of the source header (`x-data`, `@click.outside`, `js-*` classes, drawers) unchanged.
 
 ## Step 11: Rewrite `footer.php`
 
-Convert the `<footer>` section from `src/index.html` to WordPress PHP:
+Convert the `<footer>` section of the main HTML page to WordPress PHP:
 
-- All static content from the source footer
+- All static content from the source footer, plus anything the source places after `</footer>` (floating buttons, chat bubbles)
 - Images with `get_theme_file_uri('dist/img/...')`
 - Dynamic year: `<?php echo esc_html(wp_date('Y')); ?>`
 - `<?php wp_footer(); ?>` before `</body>`
 - Close `</body></html>`
 
-## Step 12: Create `front-page.php`
+## Step 12: Create `front-page.php` and the extra pages
 
-Create a new file with all content sections from `src/index.html` (everything between header and footer):
+### `front-page.php`
+Create a new file with all content sections of the main HTML page (everything between header and footer):
 
 ```php
 <?php get_header(); ?>
-<!-- All sections from index.html -->
+<!-- All sections from the main page -->
 <?php get_footer(); ?>
 ```
 
-All image paths: `./img/X` becomes `<?php echo esc_url(get_theme_file_uri('dist/img/X')); ?>`
-All inline style background images: `url('<?php echo esc_url(get_theme_file_uri('dist/img/X')); ?>')`
+- Sections that repeat across pages (contact block, newsletter) go to `template-parts/<name>.php` and are included with `get_template_part()`.
+- Keep `data-*` hooks and `id`s the JS relies on (`[data-listings]`, `[data-map-search]`, `#advanced-search`, etc.).
+- Inline JSON-LD (`<script type="application/ld+json">`) is kept as-is in the template for now.
 
-## Step 13: Build & Verify
+### Extra pages (from Question 5)
+For each page chosen as "Page template", create `page-templates/template-{name}.php` with the header `/* Template Name: {Name} */`, its own sections, and `get_header()`/`get_footer()`. Pages rendered by JS from data keep their mount element (e.g. `<div data-community></div>`) so the ported JS still renders them.
+
+### Asset paths in templates
+- `./img/X`, `img/X` or `/img/X` → `<?php echo esc_url(get_theme_file_uri('dist/img/X')); ?>`
+- Inline background images: `url('<?php echo esc_url(get_theme_file_uri('dist/img/X')); ?>')`
+- Internal links between static pages (`/community.html?c=x`, `/#section`) → `home_url('/...')` with a `// TODO` where the final URL depends on the dynamic phase.
+
+## Step 13: Fix asset paths inside JS and data
+
+Absolute image paths in JS or JSON (`'/img/...'`) break in WordPress, because the site root is not the theme folder. After copying:
+
+1. Grep `src/js` and `src/data` for `'/img/`, `"/img/` and `` `/img/ ``.
+2. Add a helper in `src/js/` (e.g. `asset.js`): `export const asset = (p) => (window.THEME?.assets ?? '/') + p.replace(/^\//, '');`
+3. Wrap every image path used at runtime with `asset(...)` (in templates built with template strings, and when reading paths from JSON).
+4. Remote URLs (`https://...`) are left unchanged.
+
+## Step 14: Build & Verify
 
 ```bash
 cd "wp-content/themes/{theme-name}"
-pnpm install
-pnpm build
+{pm} install
+{pm} run build
 ```
 
 Verify:
-1. `dist/.vite/manifest.json` exists with entry for `js/app.js` containing `css` array
+1. `dist/.vite/manifest.json` exists with an entry for the JS entry containing a `css` array
 2. `dist/assets/css/` and `dist/assets/js/` contain hashed files
-3. `dist/img/` contains all images from `public/img/`
+3. `dist/img/` contains all images from `public/img/`, with the same subfolders
+4. `grep -r "/img/" src/js src/data` only shows paths wrapped in `asset(...)`
 
-## Step 14: Post-Setup Instructions
+## Step 15: Post-Setup Instructions
 
 Tell the user:
 1. Activate the theme in WP Admin > Appearance > Themes
 2. Create a page and set it as static front page in Settings > Reading
-3. Create a menu in Appearance > Menus and assign to "Primary"
-4. For development: add `define('VITE_DEV', true);` to `wp-config.php` and run `pnpm dev`
-5. For production: run `pnpm build` (remove or set `VITE_DEV` to false)
+3. Create a menu in Appearance > Menus and assign to "Primary" (only for the menus converted with `wp_nav_menu()`)
+4. For development: add `define('VITE_DEV', true);` to `wp-config.php` and run `{pm} run dev`
+5. For production: run `{pm} run build` (remove or set `VITE_DEV` to false)
+6. **Dynamic-phase list**: every part still static or rendered by JS from data (mega menus, data-driven cards, JS-rendered pages, forms with `action="#"`), with a one-line suggestion each (CPT, custom fields, `WP_Query`, walker, Contact Form 7). Suggest planning that phase with `/grill-with-docs`.
 
 ## Important Rules
 
@@ -283,3 +331,5 @@ Tell the user:
 - The `inc/` directory files (template-tags.php, template-functions.php, customizer.php, custom-header.php) are kept and renamed
 - Use `get_theme_file_uri()` for all asset paths (not `get_template_directory_uri()`)
 - The Vite manifest path is `dist/.vite/manifest.json` (Vite 5+ places it inside `.vite/` subfolder)
+- Port the design exactly: same classes, same markup, same Alpine/JS hooks. This skill converts; it does not redesign.
+- Use the detected `{pm}` in every command; never switch package managers.
